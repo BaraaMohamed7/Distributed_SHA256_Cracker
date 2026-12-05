@@ -2,13 +2,9 @@ package com.cracker.engine;
 
 import java.security.DigestException;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 
-/**
- * Thread-confined, lock-free SHA-256 hasher.
- * IMPORTANT: Each worker thread MUST create and keep its own instance.
- */
+
 public final class Sha256Hasher {
 
     private final MessageDigest digest;
@@ -18,15 +14,12 @@ public final class Sha256Hasher {
         try {
             this.digest = MessageDigest.getInstance("SHA-256");
             this.hashBuffer = new byte[HashUtils.SHA256_BYTES];
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 algorithm not available in JVM", e);
+        } catch (Exception e) {
+            throw new IllegalStateException("SHA-256 not available", e);
         }
     }
 
-    /**
-     * Hashes the candidate bytes and compares directly against targetHash
-     * with ZERO heap allocations (reuses internal hashBuffer).
-     */
+  
     public boolean hashAndMatch(byte[] candidateBytes, byte[] targetHash) {
         try {
             digest.update(candidateBytes);
@@ -38,10 +31,8 @@ public final class Sha256Hasher {
         }
     }
 
-    /**
-     * Computes and returns a fresh 32-byte SHA-256 hash (useful for unit tests).
-     */
-    public byte[] hash(byte[] input) {
-        return digest.digest(input);
+    public String hash(byte[] input) {
+        byte[] out = digest.digest(input);
+        return HashUtils.bytesToHex(out);
     }
 }
