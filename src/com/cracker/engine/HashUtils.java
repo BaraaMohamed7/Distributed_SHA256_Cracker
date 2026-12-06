@@ -26,7 +26,12 @@ public final class HashUtils {
         return HEX.formatHex(bytes);
     }
 
-    public static boolean matches(byte[] computedHash, byte[] targetHash) {
+    public static boolean matches(byte[] computedHash, byte[] targetHash) { 
+        if (computedHash == null || targetHash == null || computedHash.length != SHA256_BYTES || targetHash.length != SHA256_BYTES) {
+            throw new IllegalArgumentException(
+                "Invalid SHA-256 byte array: expected " + SHA256_BYTES + " bytes."
+            );
+        }
         return Arrays.equals(computedHash, targetHash);
     }
   
