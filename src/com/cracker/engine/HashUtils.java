@@ -10,6 +10,10 @@ public final class HashUtils {
     public static final int SHA256_HEX_LENGTH = 64;
  
     public static byte[] hexToBytes(String hex) {
+        if (hex == null) {
+            throw new IllegalArgumentException("hex must not be null");    
+        }
+
         String normalized = hex.trim();
         if (!isValidHexSha256(normalized)) {
             throw new IllegalArgumentException("invalid SHA-256 hex input");
