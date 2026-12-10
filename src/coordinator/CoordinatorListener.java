@@ -13,11 +13,13 @@ import networking.MessageListener;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -29,15 +31,18 @@ import java.util.concurrent.TimeoutException;
 public final class CoordinatorListener implements MessageListener, AutoCloseable {
     private static final long ABORT_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(1);
     private static final long HEARTBEAT_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(4);
+    private static final Duration DEFAULT_CHUNK_LEASE = Duration.ofSeconds(30);
     private final MessageCodec codec = new MessageCodec();
     private final Map<Connection, Worker> workers = new LinkedHashMap<>();
     private final ArrayDeque<Assignment> pendingAssignments;
+    private final SearchJob searchJob;
     private final int assignmentCount;
+    private final long chunkLeaseNanos;
     private final List<AssignmentResult> results = new ArrayList<>();
     private final CompletableFuture<List<AssignmentResult>> completed = new CompletableFuture<>();
     private final CountDownLatch workersDisconnected = new CountDownLatch(1);
-    private final ScheduledExecutorService heartbeatMonitor = Executors.newSingleThreadScheduledExecutor(task -> {
-        Thread thread = new Thread(task, "coordinator-heartbeat-monitor");
+    private final ScheduledExecutorService timeoutMonitor = Executors.newSingleThreadScheduledExecutor(task -> {
+        Thread thread = new Thread(task, "coordinator-timeout-monitor");
         thread.setDaemon(true);
         return thread;
     });
@@ -51,11 +56,28 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
     }
 
     public CoordinatorListener(List<Assignment> assignments) {
+        this(assignments, DEFAULT_CHUNK_LEASE);
+    }
+
+    public CoordinatorListener(List<Assignment> assignments, Duration chunkLease) {
+        this(assignments, null, chunkLease);
+    }
+
+    public CoordinatorListener(SearchJob searchJob) {
+        this(List.of(), Objects.requireNonNull(searchJob), DEFAULT_CHUNK_LEASE);
+    }
+
+    private CoordinatorListener(List<Assignment> assignments, SearchJob searchJob, Duration chunkLease) {
+        this.chunkLeaseNanos = chunkLease.toNanos();
+        if (chunkLeaseNanos <= 0) {
+            throw new IllegalArgumentException("Chunk lease must be positive");
+        }
         this.pendingAssignments = new ArrayDeque<>(assignments);
+        this.searchJob = searchJob;
         this.assignmentCount = pendingAssignments.size();
         this.lastAttemptId = assignments.stream().mapToLong(Assignment::attemptId).max().orElse(0);
-        if (assignmentCount > 0) {
-            heartbeatMonitor.scheduleAtFixedRate(this::expireSilentWorkers, 250, 250, TimeUnit.MILLISECONDS);
+        if (searchJob != null || assignmentCount > 0) {
+            timeoutMonitor.scheduleAtFixedRate(this::checkWorkerTimeouts, 250, 250, TimeUnit.MILLISECONDS);
         }
     }
 
@@ -66,9 +88,13 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
             if (worker == null) {
                 register(connection, payload);
             } else if (!completed.isDone()) {
-                if (codec.messageType(payload) == MessageType.HEARTBEAT) {
+                long now = System.nanoTime();
+                if (chunkLeaseExpired(worker, now)) {
+                    dropWorker(connection, "chunk lease expired");
+                    assignPendingWork();
+                } else if (codec.messageType(payload) == MessageType.HEARTBEAT) {
                     codec.decodeHeartbeat(payload);
-                    worker.lastHeartbeatNanos = System.nanoTime();
+                    worker.lastHeartbeatNanos = now;
                 } else {
                     acceptResult(worker, codec.decodeResult(payload));
                 }
@@ -81,7 +107,7 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
 
     private void register(Connection connection, byte[] payload) {
         codec.decodeRegister(payload);
-        if (assignmentCount > 0 && (workers.size() >= assignmentCount || completed.isDone())) {
+        if (completed.isDone() || (assignmentCount > 0 && workers.size() >= assignmentCount)) {
             throw new IllegalStateException("No worker slot is available");
         }
         Worker worker = new Worker(nextWorkerId++);
@@ -94,11 +120,16 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
     private void assignNext(Connection connection, Worker worker) {
         Assignment assignment = pendingAssignments.pollFirst();
         if (assignment == null) {
-            return;
+            if (searchJob == null || !searchJob.hasNextChunk()) {
+                return;
+            }
+            lastAttemptId = Math.incrementExact(lastAttemptId);
+            assignment = searchJob.nextChunk(lastAttemptId);
         }
         worker.assignment = assignment;
         try {
             connection.send(codec.encodeAssign(assignment));
+            worker.assignmentStartedNanos = System.nanoTime();
             System.out.printf("Worker %d assigned [%d, %d), attempt=%d%n", worker.id, assignment.startInclusive(),
                     assignment.endExclusive(), assignment.attemptId());
         } catch (IllegalStateException failure) {
@@ -108,7 +139,7 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
 
     private void assignPendingWork() {
         // Reserve initial ranges until all expected workers have had a chance to register.
-        if (nextWorkerId <= assignmentCount || pendingAssignments.isEmpty() || completed.isDone()) {
+        if (completed.isDone() || (searchJob == null && nextWorkerId <= assignmentCount) || !hasPendingWork()) {
             return;
         }
         for (var entry : List.copyOf(workers.entrySet())) {
@@ -116,6 +147,10 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
                 assignNext(entry.getKey(), entry.getValue());
             }
         }
+    }
+
+    private boolean hasPendingWork() {
+        return !pendingAssignments.isEmpty() || (searchJob != null && searchJob.hasNextChunk());
     }
 
     private void acceptResult(Worker worker, AssignmentResult reply) {
@@ -133,8 +168,16 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
             throw new IllegalArgumentException("NOT_FOUND must cover the entire assigned range");
         }
         worker.assignment = null;
-        results.add(reply);
-        if (found || results.size() == assignmentCount) {
+        if (searchJob == null || found) {
+            results.add(reply);
+        } else if (reply.status() != ComputationStatus.NOT_FOUND) {
+            completed.completeExceptionally(new IOException("Chunk " + reply.chunkId() + " ended with " + reply.status()));
+            return;
+        }
+
+        boolean exhausted = searchJob == null ? results.size() == assignmentCount
+                : !hasPendingWork() && workers.values().stream().noneMatch(active -> active.assignment != null);
+        if (found || exhausted) {
             finishJob(found);
         } else {
             assignPendingWork();
@@ -188,6 +231,10 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
         return completed.get(timeoutMillis, TimeUnit.MILLISECONDS);
     }
 
+    public List<AssignmentResult> awaitResults() throws InterruptedException, ExecutionException {
+        return completed.get();
+    }
+
     public boolean awaitWorkersDisconnect(int timeoutMillis) throws InterruptedException {
         Long abortAt = abortSentAtNanos;
         long waitNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
@@ -204,17 +251,24 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
         assignPendingWork();
     }
 
-    private synchronized void expireSilentWorkers() {
+    private synchronized void checkWorkerTimeouts() {
         if (completed.isDone()) {
             return;
         }
         long now = System.nanoTime();
         for (var entry : List.copyOf(workers.entrySet())) {
-            if (now - entry.getValue().lastHeartbeatNanos >= HEARTBEAT_TIMEOUT_NANOS) {
+            Worker worker = entry.getValue();
+            if (now - worker.lastHeartbeatNanos >= HEARTBEAT_TIMEOUT_NANOS) {
                 dropWorker(entry.getKey(), "heartbeat timeout");
+            } else if (chunkLeaseExpired(worker, now)) {
+                dropWorker(entry.getKey(), "chunk lease expired");
             }
         }
         assignPendingWork();
+    }
+
+    private boolean chunkLeaseExpired(Worker worker, long now) {
+        return worker.assignment != null && now - worker.assignmentStartedNanos >= chunkLeaseNanos;
     }
 
     private void dropWorker(Connection connection, String reason) {
@@ -253,12 +307,13 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
 
     @Override
     public void close() {
-        heartbeatMonitor.shutdownNow();
+        timeoutMonitor.shutdownNow();
     }
 
     private static class Worker {
         private final long id;
         private long lastHeartbeatNanos = System.nanoTime();
+        private long assignmentStartedNanos;
         private Assignment assignment;
 
         private Worker(long id) {
