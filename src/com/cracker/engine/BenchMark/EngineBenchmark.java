@@ -19,6 +19,7 @@ import com.cracker.engine.ParallelCracker;
 import com.cracker.engine.SearchResult;
 import com.cracker.engine.SequentialCracker;
 import com.cracker.engine.Sha256Hasher;
+import common.ProcessorCount;
 
 public final class EngineBenchmark {
 
@@ -31,21 +32,22 @@ public final class EngineBenchmark {
     private static final String IMPOSSIBLE_HASH_HEX =
             "0000000000000000000000000000000000000000000000000000000000000000";
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws InterruptedException {
         Path csvPath = (args.length > 0) ? Path.of(args[0]) : DEFAULT_CSV_PATH;
         KeyspaceCodec codec = new KeyspaceCodec(PASSWORD_LENGTH);
         byte[] impossibleHash = HashUtils.hexToBytes(IMPOSSIBLE_HASH_HEX);
-        int maxThreads = Runtime.getRuntime().availableProcessors();
+        ProcessorCount cores = ProcessorCount.detect();
+        int maxThreads = cores.threads();
 
-        printHeader(codec, maxThreads, csvPath);
+        printHeader(codec, cores, csvPath);
 
-        runCorrectnessChecks();
+        runCorrectnessChecks(maxThreads);
         runWarmup(codec, impossibleHash, maxThreads);
         runScalingBenchmark(codec, impossibleHash, maxThreads, csvPath);
         runCancellationBenchmark(codec, impossibleHash, maxThreads);
     }
 
-    private static void printHeader(KeyspaceCodec codec, int maxThreads, Path csvPath) {
+    private static void printHeader(KeyspaceCodec codec, ProcessorCount cores, Path csvPath) {
         System.out.println("=========================================================================");
         System.out.println("  ENG-06: SHA-256 Cracker Engine Benchmark & Validation");
         System.out.println("=========================================================================");
@@ -53,7 +55,8 @@ public final class EngineBenchmark {
                 System.getProperty("java.version"), System.getProperty("java.vm.name"));
         System.out.printf("  OS / Arch        : %s (%s)%n",
                 System.getProperty("os.name"), System.getProperty("os.arch"));
-        System.out.printf("  Logical Cores    : %d%n", maxThreads);
+        System.out.printf("  Max Threads      : %d (%s)%n", cores.threads(),
+                cores.physical() ? "available physical cores" : "JVM fallback; physical core count unavailable");
         System.out.printf("  Keyspace Config  : N=%d, L=%d (%,d total)%n",
                 codec.getN(), codec.getPasswordLength(), codec.getKeyspaceSize());
         System.out.printf("  Benchmark Slice  : %,d hashes x %d trials (median reported)%n",
@@ -62,14 +65,14 @@ public final class EngineBenchmark {
         System.out.println("=========================================================================\n");
     }
 
-    private static void runCorrectnessChecks() {
+    private static void runCorrectnessChecks(int maxThreads) {
         System.out.println("[1/4] Correctness Sanity Checks (L=5)...");
         KeyspaceCodec smallCodec = new KeyspaceCodec(5);
         Sha256Hasher hasher = new Sha256Hasher();
         long size = smallCodec.getKeyspaceSize();
 
         long[] testIndices = {0L, size / 2L, size - 1L};
-        try (ParallelCracker par = new ParallelCracker(smallCodec)) {
+        try (ParallelCracker par = new ParallelCracker(smallCodec, maxThreads)) {
             for (long idx : testIndices) {
                 String expected = smallCodec.indexToString(idx);
                 String targetHex = hasher.hash(expected.getBytes(StandardCharsets.US_ASCII));

@@ -37,7 +37,7 @@ public class AbortWorkersTest {
                     new WorkerRegistration(worker).start();
                     Assignment task = worker.receiveTask().orElseThrow();
                     searchStarted.countDown();
-                    SearchResult result = WorkerMain.search(task, worker.cancellationFlag());
+                    SearchResult result = WorkerMain.search(task, worker.cancellationFlag(), 2);
                     worker.reportSuccess(task, result);
                     if (worker.awaitStopSignal() != MessageType.ABORT) {
                         throw new AssertionError("Expected the active worker to receive ABORT");
