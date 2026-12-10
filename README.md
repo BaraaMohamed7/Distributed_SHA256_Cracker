@@ -1,4 +1,42 @@
-# Networking Module
+# Distributed SHA-256 Cracker
+
+## Build and run
+
+Install JDK 17 or later and run the build from the project root on each device.
+
+Linux or macOS:
+
+```bash
+find src -name '*.java' -print0 | xargs -0 javac --release 17 -d out
+```
+
+Windows PowerShell:
+
+```powershell
+$sources = Get-ChildItem src -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+javac --release 17 -d out $sources
+```
+
+### Try the demo on one device
+
+Start the coordinator first. When it prints its listening port, start the worker in a second terminal.
+
+```text
+java -cp out CoordinatorMain 5000 1
+java -cp out WorkerMain 127.0.0.1 5000
+```
+
+### Try on separate devices
+
+On the worker device, replace `127.0.0.1` with the coordinator device's actual LAN IP. Find it on the coordinator with `ip -br -4 address` on Linux, `ipconfig` on Windows, or Network settings on macOS. Start both devices on the same network and allow inbound TCP on the coordinator's selected port. For a route error, check the coordinator IP and network. For a refused connection, check that `CoordinatorMain` is listening on the same port and that the firewall permits it.
+
+The worker prints its thread count at startup. Append `1` to the worker command for a single-thread run. See [the integration guide](docs/INTEGRATION.md#run-a-configured-search) for the assignment's test vectors and the full coordinator command.
+
+### Share one build with the team
+
+After compiling, build a JAR with `jar --create --file sha256-cluster.jar -C out .`. Copy it to the other devices. With Java 17 or later, both roles use the same commands above with `-cp sha256-cluster.jar` in place of `-cp out`.
+
+## Networking module
 
 A lightweight Java TCP transport layer for the project. It provides server-side and client-side TCP communication, message framing, asynchronous sending/receiving, independent client connections, and connection lifecycle notifications.
 
@@ -19,7 +57,7 @@ See [`docs/NETWORKING.md`](docs/NETWORKING.md) for the full API reference and [`
 
 ## 2. Requirements
 
-- Java 10 or later (the source uses `List.copyOf`).
+- JDK 17 or later for the full project.
 - No third-party libraries are required by this module or its current tests.
 - A network interface or loopback access for running the TCP tests.
 

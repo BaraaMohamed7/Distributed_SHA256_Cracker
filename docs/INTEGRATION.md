@@ -42,7 +42,7 @@ Each application payload starts with a one-byte version (`1`) and a one-byte mes
 
 - Send `REGISTER` first. The coordinator assigns a positive worker ID for logging and binds it to the connection. Send assignments only after `REGISTERED`. A rejected registration closes the connection.
 - The `chunkId` is the assignment's `startInclusive`. The coordinator gives each assignment attempt a new positive `attemptId`. Accept a result only when its connection, chunk ID, and attempt ID match the current assignment. Ignore late or duplicate results.
-- Workers send `HEARTBEAT` every second. The coordinator uses its own monotonic clock and retires a worker after four seconds without a heartbeat, or immediately when TCP reports a disconnect. It requeues an unfinished assignment with the same range and a new attempt ID. On terminal `ABORT` or `SHUTDOWN`, workers close their task loops and connections.
+- Workers send `HEARTBEAT` every second. The coordinator retires a worker after four seconds without a heartbeat, or immediately when TCP reports a disconnect. Each assignment also has a 30-second lease measured from dispatch on the coordinator's monotonic clock. Heartbeats keep the connection active. They leave the assignment deadline fixed. On either timeout, the coordinator closes the connection and requeues the exact range with a new attempt ID. On terminal `ABORT` or `SHUTDOWN`, workers close their task loops and connections.
 - Close the connection on an unsupported version, unknown message type, malformed payload, or a message in the wrong direction. Validate string lengths against the bytes remaining in the frame before reading them and reject trailing bytes.
 
 For example, an assignment of `[20, 30)` with attempt `7` has chunk ID `20`. If the worker disconnects, the coordinator can reassign `[20, 30)` with attempt `8`. A result carrying `(20, 7)` has expired. The result for `(20, 8)` can complete the chunk when it comes from the worker holding that assignment.
@@ -160,10 +160,14 @@ java -cp out CoordinatorMain 5000 1
 ```
 
 ```bash
-java -cp out WorkerMain 192.168.1.20 5000
+java -cp out WorkerMain COORDINATOR_LAN_IP 5000
 ```
 
-Replace `192.168.1.20` with the coordinator device's LAN address. The worker connects to its TCP port `5000`. The coordinator sends `SHUTDOWN` after receiving the result and prints `status=FOUND` and `match=bb index=3`. The worker waits for `SHUTDOWN` before closing its connection.
+Replace `COORDINATOR_LAN_IP` with the address shown on the coordinator device. Use `127.0.0.1` when both programs run on the same device. The worker connects to TCP port `5000`. The coordinator sends `SHUTDOWN` after receiving the result and prints `status=FOUND` and `match=bb index=3`. The worker waits for `SHUTDOWN` before closing its connection.
+
+The worker defaults to one thread per detected physical core, capped by the JVM's available processor count. Linux counts unique physical cores among the logical CPUs allowed for the process. macOS reads `hw.physicalcpu`, and Windows sums `Win32_Processor.NumberOfCores` across sockets. If detection fails, the startup output identifies the JVM fallback. [Linux kernel documentation](https://www.kernel.org/doc/html/v5.7/admin-guide/cputopology.html) · [Apple documentation](https://developer.apple.com/documentation/kernel/1387446-sysctlbyname/determining_system_capabilities) · [Microsoft documentation](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-processor)
+
+To compare a single thread with the default count, run the same job again with `java -cp out WorkerMain COORDINATOR_LAN_IP 5000 1`. The standalone local benchmark uses the same default core detection and writes CSV results to the path provided as its first argument.
 
 ### Split the example between two workers
 
@@ -171,9 +175,21 @@ Run the coordinator on one device and a worker on each of two other devices. Sta
 
 The four-candidate example can finish before a worker needs cancellation. Run `java -cp out AbortWorkersTest` to exercise `ABORT` while a worker is searching and see the measured time until disconnection.
 
+### Run a configured search
+
+Pass the port, SHA-256 hex digest, alphabet, candidate length, and chunk size in that order. Here is the assignment's lower-bound test.
+
+```bash
+java -cp out CoordinatorMain 5000 \
+  ed968e840d10d2d313a870bc131a4e2c311d7ad09bdf32b3418147221f51a6e2 \
+  abcdefghijklmnopqrstuvwxyz0123456789 5 1000000
+```
+
+Start `WorkerMain` with the coordinator address and port as usual. The coordinator makes chunks as workers become available. In this example, the first range is `[0, 1000000)`, and the expected result is `match=aaaaa index=0`. The original `CoordinatorMain 5000 1` and `CoordinatorMain 5000 2` commands still run the `bb` demo.
+
 ### Watch a worker lose its assignment
 
-Run `java -cp out WorkerRecoveryTest` after compiling. The test gives Worker 1 `[0, 2)` with attempt `7` and Worker 2 `[2, 4)` with attempt `8`. Worker 2 finishes its own range and stays connected. When Worker 1 disconnects, or goes silent for four seconds, Worker 2 receives `[0, 2)` with attempt `9` and completes the job. The test exercises both failure modes over loopback TCP.
+Run `java -cp out WorkerRecoveryTest` after compiling. Worker 1 takes `[0, 2)` with attempt `7`, and Worker 2 finishes `[2, 4)` with attempt `8`. When Worker 1 disconnects, goes silent, or keeps sending heartbeats past the chunk deadline, Worker 2 receives `[0, 2)` with attempt `9` and finishes the job. The lease test uses a shorter deadline to demonstrate the same behavior over loopback TCP.
 
 ### Coordinator-side server
 
