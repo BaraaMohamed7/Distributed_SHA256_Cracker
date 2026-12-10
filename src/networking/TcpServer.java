@@ -1,6 +1,7 @@
 package networking;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -11,6 +12,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public final class TcpServer implements NetworkComponent {
 
     private final int port;
+    private final InetAddress bindAddress;
     private final MessageListener listener;
     private final List<Connection> connections = new CopyOnWriteArrayList<>();
 
@@ -20,7 +22,12 @@ public final class TcpServer implements NetworkComponent {
 
 
     public TcpServer(int port, MessageListener listener) {
+        this(port, null, listener);
+    }
+
+    public TcpServer(int port, InetAddress bindAddress, MessageListener listener) {
         this.port = port;
+        this.bindAddress = bindAddress;
         this.listener = listener;
     }
 
@@ -33,7 +40,7 @@ public final class TcpServer implements NetworkComponent {
         serverSocket = new ServerSocket();
 
         serverSocket.setReuseAddress(true);
-        serverSocket.bind(new InetSocketAddress(port));
+        serverSocket.bind(new InetSocketAddress(bindAddress, port));
         running = true;
         acceptThread = new Thread(this::acceptLoop, "tcp-server-accept-" + serverSocket.getLocalPort());
         acceptThread.setDaemon(true);
