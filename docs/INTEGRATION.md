@@ -20,43 +20,38 @@ Use the Networking module as a low-level transport without allowing socket code 
 
 Networking should know how to move a framed `byte[]`; the application modules should know what those bytes represent and what action to take.
 
-**Important:** The actual Coordinator, Worker, and Engine APIs were not included in this module ZIP. Therefore, the examples below show an integration pattern, not claims about existing project classes or finalized method names. Adapt the example to the team's real interfaces.
+Section 2 defines the application protocol for the course project. The later Java examples illustrate how to connect application handlers to the existing transport.
 
-## 2. Agree on the application message protocol first
+## 2. Application protocol v1
 
-The transport only delivers bytes. Before connecting modules, agree on a shared message format. For example, the team could use UTF-8 JSON with an envelope such as:
+The coordinator process runs one job. A worker registers on its own TCP connection and handles one assignment at a time. Both sides use a shared application codec inside the existing length-prefixed TCP frames.
 
-```json
-{
-  "protocolVersion": 1,
-  "messageId": "unique-message-id",
-  "type": "TASK_ASSIGN",
-  "senderId": "coordinator-1",
-  "payload": {
-    "taskId": "task-42",
-    "taskType": "example",
-    "input": {}
-  }
-}
-```
+Each application payload starts with a one-byte version (`1`) and a one-byte message type. The table lists the remaining fields in wire order. Integers are signed, big-endian Java `int` or `long` values. Each string is an `int` byte count followed by that many UTF-8 bytes. The target digest is exactly 32 bytes.
 
-This is an illustrative proposal, not a format implemented by this module. The team must decide:
+| Type | Direction | Payload fields |
+|---|---|---|
+| `1 REGISTER` | Worker → Coordinator | Positive `int threads` |
+| `2 REGISTERED` | Coordinator → Worker | `long workerId` |
+| `3 HEARTBEAT` | Worker → Coordinator | No fields. The coordinator identifies the worker by its connection. |
+| `4 ASSIGN` | Coordinator → Worker | `long attemptId`, `long startInclusive`, `long endExclusive`, target digest, alphabet string, `int length` |
+| `5 RESULT` | Worker → Coordinator | `long chunkId`, `long attemptId`, one-byte outcome, `long hashesComputed`, `long elapsedNanos`. For `FOUND`, append `long matchIndex` and a match string. |
+| `6 ABORT` | Coordinator → Worker | No fields. A verified match ended the job. |
+| `7 SHUTDOWN` | Coordinator → Worker | No fields. The coordinator is closing the job cleanly. |
 
-- Supported message types and their exact names.
-- Required and optional fields for each type.
-- How IDs are generated and correlated across requests/replies.
-- How errors are represented.
-- How protocol versions are negotiated or handled.
-- Maximum application-level payload size (the transport hard limit is 16 MiB).
-- Character encoding and serialization library.
+`RESULT` outcomes are `1 FOUND`, `2 NOT_FOUND`, `3 CANCELED`, and `4 FAILED`. `NOT_FOUND` means the entire assigned range was checked. `CANCELED` and `FAILED` leave the range unfinished. For a failure with no measurements available, send zero for both counters and log the error locally.
 
-Possible message categories (confirm against the system design): registration/handshake, heartbeat, task assignment, task accepted/rejected, task result, task failure, and graceful shutdown.
+- Send `REGISTER` first. The coordinator assigns a positive worker ID for logging and binds it to the connection. Send assignments only after `REGISTERED`. A rejected registration closes the connection.
+- The `chunkId` is the assignment's `startInclusive`. The coordinator gives each assignment attempt a new positive `attemptId`. Accept a result only when its connection, chunk ID, and attempt ID match the current assignment. Ignore late or duplicate results.
+- Workers send `HEARTBEAT` every second. The coordinator uses its own monotonic clock and retires a worker after four seconds without a heartbeat, or immediately when TCP reports a disconnect. It requeues an unfinished assignment with the same range and a new attempt ID. On terminal `ABORT` or `SHUTDOWN`, workers close their task loops and connections.
+- Close the connection on an unsupported version, unknown message type, malformed payload, or a message in the wrong direction. Validate string lengths against the bytes remaining in the frame before reading them and reject trailing bytes.
+
+For example, an assignment of `[20, 30)` with attempt `7` has chunk ID `20`. If the worker disconnects, the coordinator can reassign `[20, 30)` with attempt `8`. A result carrying `(20, 7)` has expired. The result for `(20, 8)` can complete the chunk when it comes from the worker holding that assignment.
 
 ## 3. Inputs and outputs at the module boundary
 
 | Direction | Input to Networking | Output from Networking | Next responsibility |
 |---|---|---|---|
-| Coordinator accepts Worker | Listening port and a `MessageListener` | New `Connection` events and payload callbacks | Coordinator identifies/registers the Worker and validates its messages. |
+| Coordinator accepts Worker | Listening port and a `MessageListener` | Incoming payload and its `Connection` | Coordinator identifies/registers the Worker and validates its messages. |
 | Worker connects to Coordinator | Coordinator host, port, and listener | Connected transport; incoming payload callbacks | Worker decodes commands and passes tasks to its task executor. |
 | Worker sends a result | Serialized result as `byte[]` | Payload queued for transmission | Coordinator decodes, correlates, validates, and records the result. |
 | Either side disconnects | Socket EOF or I/O failure | `onDisconnect(connection, cause)` | Application updates availability and applies retry/recovery policy. |
@@ -72,7 +67,7 @@ The Networking API does not return a decoded task/result object. Its message inp
 - Use a `MessageListener` adapter to receive payloads.
 - Decode and validate the agreed message envelope.
 - Associate each `Connection` with the relevant Worker identity after the application-level registration/handshake succeeds.
-- Route task assignments and control messages using the project's existing scheduling logic.
+- Route task assignments and control messages through the coordinator scheduler.
 - Remove disconnected Workers from the active registry and decide what happens to their in-flight tasks.
 
 ### Worker
@@ -139,6 +134,47 @@ If parsing can fail, the protocol layer should catch malformed-message errors an
 
 ## 6. Example wiring
 
+### Run one assignment locally
+
+The Java 17 demo starts a coordinator and one worker in the same process and exchanges messages over loopback TCP.
+
+```bash
+find src -name '*.java' -print0 | xargs -0 javac --release 17 -d out
+java -cp out Main
+```
+
+The worker registers, receives `[2, 4)` with attempt `7`, and reports `FOUND` for `bb` at index `3`.
+
+### Run the same assignment on two devices
+
+Use the same source and Java 17 or later on both devices. Compile on each machine from the project root.
+
+```bash
+find src -name '*.java' -print0 | xargs -0 javac --release 17 -d out
+```
+
+Start the coordinator first, then start one worker on the same network within two minutes.
+
+```bash
+java -cp out CoordinatorMain 5000 1
+```
+
+```bash
+java -cp out WorkerMain 192.168.1.20 5000
+```
+
+Replace `192.168.1.20` with the coordinator device's LAN address. The worker connects to its TCP port `5000`. The coordinator sends `SHUTDOWN` after receiving the result and prints `status=FOUND` and `match=bb index=3`. The worker waits for `SHUTDOWN` before closing its connection.
+
+### Split the example between two workers
+
+Run the coordinator on one device and a worker on each of two other devices. Start the coordinator with `java -cp out CoordinatorMain 5000 2` and run the same `WorkerMain` command above on both worker devices. The first worker to register gets `[0, 2)` (`aa`, `ab`), and the second gets `[2, 4)` (`ba`, `bb`). After a verified match, the coordinator stops assigning work and sends `ABORT` to workers with active assignments. The worker's TCP reader sets the cancellation flag that the search threads check. The coordinator waits at most one second from sending `ABORT` for workers to disconnect.
+
+The four-candidate example can finish before a worker needs cancellation. Run `java -cp out AbortWorkersTest` to exercise `ABORT` while a worker is searching and see the measured time until disconnection.
+
+### Watch a worker lose its assignment
+
+Run `java -cp out WorkerRecoveryTest` after compiling. The test gives Worker 1 `[0, 2)` with attempt `7` and Worker 2 `[2, 4)` with attempt `8`. Worker 2 finishes its own range and stays connected. When Worker 1 disconnects, or goes silent for four seconds, Worker 2 receives `[0, 2)` with attempt `9` and completes the job. The test exercises both failure modes over loopback TCP.
+
 ### Coordinator-side server
 
 ```java
@@ -182,20 +218,15 @@ The exact order for draining tasks versus closing sockets must be agreed with th
 - Define application-level acknowledgements if the Coordinator needs to know that a Worker accepted or completed a task.
 - Make disconnect handling idempotent because shutdown and I/O failure can occur close together.
 
-## 9. Shared contracts and team decisions
+## 9. Integration decisions
 
-Before merging the modules, confirm these items with the team:
+The protocol, identity, and retry rules are defined in section 2. The remaining implementation decisions concern the module boundaries:
 
 1. **Lifecycle:** Should `NetworkComponent` align with the shared component interface proposed in the project's shared-contracts work? Do not assume the local interface is final.
 2. **Listener contract:** Is `MessageListener` the agreed callback interface, or should it adapt to a project-wide event/message handler contract?
-3. **Message protocol:** What serializer and envelope will all modules use?
-4. **Identity:** How does a newly connected Worker prove its identity and become associated with a `Connection`?
-5. **Task semantics:** What acknowledgements, retries, duplicate detection, and result correlation are required?
-6. **Liveness:** Who sends heartbeats, how often, and after what timeout is a Worker considered unavailable?
-7. **Security:** What authentication and TLS requirements apply in the deployment environment?
-8. **Backpressure:** What should happen when a sender queues messages faster than the socket can transmit them?
-9. **Connection cleanup:** Should the server remove closed connections immediately and expose a separate active-connection registry?
-10. **Failure recovery:** What happens to tasks assigned to a Worker that disconnects before returning a result?
+3. **Security:** What authentication and TLS requirements apply in the deployment environment?
+4. **Backpressure:** What should happen when a sender queues messages faster than the socket can transmit them?
+5. **Connection cleanup:** Should the server remove closed connections immediately and expose a separate active-connection registry?
 
 ## 10. Integration acceptance checklist
 
