@@ -1,4 +1,4 @@
-package com.cracker.engine;
+package engine;
 
 public record SearchResult(
         boolean found,

@@ -1,10 +1,10 @@
-import com.cracker.engine.SearchResult;
-import com.cracker.engine.Sha256Hasher;
 import common.Assignment;
 import common.AssignmentResult;
 import common.ComputationStatus;
 import common.MessageType;
 import coordinator.CoordinatorListener;
+import engine.SearchResult;
+import engine.Sha256Hasher;
 import networking.TcpServer;
 import worker.WorkerConnection;
 import worker.registration.WorkerRegistration;

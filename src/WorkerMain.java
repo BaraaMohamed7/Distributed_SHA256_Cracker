@@ -1,10 +1,10 @@
-import com.cracker.engine.HashUtils;
-import com.cracker.engine.KeyspaceCodec;
-import com.cracker.engine.ParallelCracker;
-import com.cracker.engine.SearchResult;
 import common.Assignment;
 import common.MessageType;
 import common.ProcessorCount;
+import engine.HashUtils;
+import engine.KeyspaceCodec;
+import engine.ParallelCracker;
+import engine.SearchResult;
 import worker.WorkerConnection;
 import worker.registration.WorkerRegistration;
 import worker.registration.WorkerRegistrationException;

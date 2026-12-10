@@ -1,10 +1,10 @@
-import com.cracker.engine.Sha256Hasher;
 import common.Assignment;
 import common.AssignmentResult;
 import common.ComputationStatus;
 import common.MessageCodec;
 import common.MessageType;
 import coordinator.CoordinatorListener;
+import engine.Sha256Hasher;
 import networking.FrameCodec;
 import networking.TcpServer;
 import worker.WorkerConnection;

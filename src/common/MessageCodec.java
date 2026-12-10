@@ -1,10 +1,10 @@
 package common;
 
-import com.cracker.engine.HashUtils;
-
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+
+import engine.HashUtils;
 
 public class MessageCodec {
     private static final int PROTOCOL_VERSION = 1;

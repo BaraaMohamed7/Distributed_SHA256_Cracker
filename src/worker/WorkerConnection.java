@@ -1,11 +1,11 @@
 package worker;
 
-import com.cracker.engine.SearchResult;
 import common.Assignment;
 import common.AssignmentResult;
 import common.ComputationStatus;
 import common.MessageCodec;
 import common.MessageType;
+import engine.SearchResult;
 import networking.Connection;
 import networking.MessageListener;
 import networking.TcpClient;

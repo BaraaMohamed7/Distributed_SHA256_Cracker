@@ -1,13 +1,13 @@
 package coordinator;
 
-import com.cracker.engine.HashUtils;
-import com.cracker.engine.KeyspaceCodec;
-import com.cracker.engine.Sha256Hasher;
 import common.Assignment;
 import common.AssignmentResult;
 import common.ComputationStatus;
 import common.MessageCodec;
 import common.MessageType;
+import engine.HashUtils;
+import engine.KeyspaceCodec;
+import engine.Sha256Hasher;
 import networking.Connection;
 import networking.MessageListener;
 

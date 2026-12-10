@@ -1,4 +1,4 @@
-package com.cracker.engine;
+package engine;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;

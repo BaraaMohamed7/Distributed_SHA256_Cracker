@@ -1,9 +1,9 @@
-import com.cracker.engine.KeyspaceCodec;
-import com.cracker.engine.Sha256Hasher;
 import common.AssignmentResult;
 import common.ComputationStatus;
 import coordinator.CoordinatorListener;
 import coordinator.SearchJob;
+import engine.KeyspaceCodec;
+import engine.Sha256Hasher;
 import networking.TcpServer;
 
 import java.net.InetAddress;

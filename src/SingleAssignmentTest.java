@@ -1,7 +1,7 @@
-import com.cracker.engine.Sha256Hasher;
 import common.Assignment;
 import common.AssignmentResult;
 import common.ComputationStatus;
+import engine.Sha256Hasher;
 
 import java.nio.charset.StandardCharsets;
 

@@ -1,8 +1,8 @@
-import com.cracker.engine.Sha256Hasher;
 import common.Assignment;
 import common.AssignmentResult;
 import common.ComputationStatus;
 import coordinator.CoordinatorListener;
+import engine.Sha256Hasher;
 import networking.TcpServer;
 
 import java.net.InetAddress;

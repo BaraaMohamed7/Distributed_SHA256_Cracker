@@ -1,4 +1,4 @@
-package com.cracker.engine.BenchMark;
+package engine.BenchMark;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -13,13 +13,13 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
-import com.cracker.engine.HashUtils;
-import com.cracker.engine.KeyspaceCodec;
-import com.cracker.engine.ParallelCracker;
-import com.cracker.engine.SearchResult;
-import com.cracker.engine.SequentialCracker;
-import com.cracker.engine.Sha256Hasher;
 import common.ProcessorCount;
+import engine.HashUtils;
+import engine.KeyspaceCodec;
+import engine.ParallelCracker;
+import engine.SearchResult;
+import engine.SequentialCracker;
+import engine.Sha256Hasher;
 
 public final class EngineBenchmark {
 

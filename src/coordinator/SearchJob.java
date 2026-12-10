@@ -1,8 +1,8 @@
 package coordinator;
 
-import com.cracker.engine.HashUtils;
-import com.cracker.engine.KeyspaceCodec;
 import common.Assignment;
+import engine.HashUtils;
+import engine.KeyspaceCodec;
 
 public final class SearchJob {
     private final String targetHash;
