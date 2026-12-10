@@ -1,6 +1,7 @@
 package networking;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -11,6 +12,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public final class TcpServer implements NetworkComponent {
 
     private final int port;
+    private final InetAddress bindAddress;
     private final MessageListener listener;
     private final List<Connection> connections = new CopyOnWriteArrayList<>();
 
@@ -20,7 +22,12 @@ public final class TcpServer implements NetworkComponent {
 
 
     public TcpServer(int port, MessageListener listener) {
+        this(port, null, listener);
+    }
+
+    public TcpServer(int port, InetAddress bindAddress, MessageListener listener) {
         this.port = port;
+        this.bindAddress = bindAddress;
         this.listener = listener;
     }
 
@@ -30,10 +37,19 @@ public final class TcpServer implements NetworkComponent {
         if (running) {
             return;
         }
-        serverSocket = new ServerSocket();
-
-        serverSocket.setReuseAddress(true);
-        serverSocket.bind(new InetSocketAddress(port));
+        ServerSocket socket = new ServerSocket();
+        try {
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress(bindAddress, port));
+        } catch (IOException | RuntimeException failure) {
+            try {
+                socket.close();
+            } catch (IOException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+        serverSocket = socket;
         running = true;
         acceptThread = new Thread(this::acceptLoop, "tcp-server-accept-" + serverSocket.getLocalPort());
         acceptThread.setDaemon(true);
@@ -63,11 +79,14 @@ public final class TcpServer implements NetworkComponent {
             return;
         }
         running = false;
-        serverSocket.close();
-        for (Connection connection : connections) {
-            connection.stop();
+        try {
+            serverSocket.close();
+        } finally {
+            for (Connection connection : connections) {
+                connection.stop();
+            }
+            connections.clear();
         }
-        connections.clear();
     }
 
     public int localPort() {

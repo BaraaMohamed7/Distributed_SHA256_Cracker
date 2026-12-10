@@ -4,7 +4,7 @@
 
 The Networking module is the project's transport layer. It establishes TCP connections and transfers complete application messages as `byte[]` payloads.
 
-It is deliberately unaware of what a message means. It does not decide whether a payload represents a task, a result, a heartbeat, a registration request, or an error. Parsing, validation, routing, scheduling, and business rules belong to the modules above it (such as Coordinator, Worker, and Engine).
+`MessageCodec` interprets the payload. The Coordinator and Worker use those messages to register, assign work, report results, and stop a search. [Application protocol and integration](INTEGRATION.md)
 
 ### Main data flow
 
@@ -61,7 +61,7 @@ public interface NetworkComponent {
 | `start()` | None | `void`; starts the component's resources. | Declares `Exception`; concrete implementations may throw more specific exceptions. |
 | `stop()` | None | `void`; releases the component's resources. | Declares `Exception`; implementations are intended to make repeated stop calls safe. |
 
-**Contract status:** This interface is local to this module and is proposed for alignment with the Worker lifecycle pattern. It is not yet an agreed shared project contract. Confirm it with the team before other modules depend on it.
+`TcpServer` and `TcpClient` implement this transport lifecycle interface.
 
 ### 3.2 `MessageListener`
 
@@ -144,13 +144,14 @@ The independent threads separate socket reading from socket writing. However, th
 
 ### 3.5 `TcpServer`
 
-Constructor:
+Constructors:
 
 ```java
 public TcpServer(int port, MessageListener listener)
+public TcpServer(int port, InetAddress bindAddress, MessageListener listener)
 ```
 
-- **Input:** TCP port (`1`–`65535` for a fixed port; `0` asks the OS to select a free port) and the listener shared by accepted connections.
+- **Input:** TCP port (`1`–`65535`, or `0` for an OS-selected port), an optional bind address, and the listener shared by accepted connections. The two-argument constructor binds to the wildcard address.
 - **Output:** an unstarted server object.
 
 Methods:
@@ -223,7 +224,7 @@ Assume an application sends the UTF-8 text `PING`:
 | Server port cannot bind | `TcpServer.start()` throws `IOException`. |
 | Application calls stop | Socket is closed and connection threads are interrupted; normal peer-side disconnect detection follows. |
 
-The application should use `onDisconnect()` to update its own connection registry and decide whether a worker is still available. Reconnection and task recovery are application-level responsibilities and are not implemented here.
+The Coordinator listens for `onDisconnect()`, removes the Worker from its active registry, and requeues any unfinished assignment.
 
 ## 7. Tests and acceptance coverage
 
@@ -242,23 +243,16 @@ Run:
 
 ```bash
 mkdir -p out
-javac -d out src/networking/*.java src/networking/tests/*.java
+javac --release 17 -d out src/networking/*.java src/networking/tests/*.java
 java -cp out networking.tests.TestRunner
 ```
 
-## 8. Known limitations / decisions to address
+## 8. Current transport behavior
 
-These are boundaries or follow-up considerations visible from the current implementation, not features that should be assumed to exist:
+- Connections use plain TCP on the course LAN.
+- The outgoing queue is unbounded. `send()` returns once the payload is queued locally.
+- `TcpServer.connections()` retains closed connection entries until the server stops. The Coordinator maintains its own active Worker registry.
+- Read and write failures can occur together. The Coordinator removes each Worker from its registry before recovering the range, so a second disconnect callback cannot requeue it again.
+- Heartbeats and task recovery run in the application layer. A disconnected Worker must be launched again to rejoin a job.
 
-1. **Application protocol is not defined here.** The team must agree on message types, fields, versioning, and encoding (for example UTF-8 JSON or a binary schema).
-2. **No authentication or encryption.** Use a trusted network for development; add TLS and peer identity/authentication before untrusted deployment.
-3. **Unbounded outgoing queue.** Consider a bounded queue and an explicit overload policy to prevent memory growth if producers outpace the network.
-4. **Connection registry cleanup.** `TcpServer.connections()` currently returns tracked objects, but closed connections are not removed on disconnect. Add a removal callback or prune closed entries if the Coordinator needs an accurate active-client registry.
-5. **Disconnect callback concurrency.** Read and write failures can race during shutdown. If the application requires exactly-once disconnect handling, guard it in the connection or make the consumer idempotent.
-6. **No heartbeat or reconnect.** A higher layer must define liveness checks, reconnect policy, and what happens to in-flight tasks.
-7. **Lifecycle contract alignment.** Confirm whether `NetworkComponent` should implement or extend the project's agreed shared component interface before other modules depend on it.
-8. **Input validation.** Validate host, port, timeout, listener, and payload arguments at construction/API boundaries as the project hardens the module.
-
-## 9. Integration status
-
-The current tests prove the Networking module against test doubles. They do not prove end-to-end integration with the actual Coordinator, Worker, or Engine modules. See [`INTEGRATION.md`](INTEGRATION.md) for the proposed integration boundary, adapter example, and decisions required from the team.
+Run the application-level checks to test the real Coordinator and Worker with the transport. [Integration checks](INTEGRATION.md#registration-retry-and-stop)

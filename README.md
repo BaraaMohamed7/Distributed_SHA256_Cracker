@@ -1,182 +1,76 @@
-# Networking Module
+# Distributed SHA-256 Cracker
 
-A lightweight Java TCP transport layer for the project. It provides server-side and client-side TCP communication, message framing, asynchronous sending/receiving, independent client connections, and connection lifecycle notifications.
+`CoordinatorMain` divides a search into numeric ranges. Each `WorkerMain` connects over TCP, searches its own range using a local thread pool, and returns a result.
 
-> **Scope:** This module transports byte arrays. It does not implement application protocols, task scheduling, message serialization, authentication, encryption, or business logic. Those responsibilities belong to the modules that use the transport (for example, Coordinator, Worker, or Engine).
+## Build and run
 
-## 1. What this module provides
+Use JDK 17 or later and run the commands from the project root. No Maven or Gradle setup is needed.
 
-| Requirement | Implementation | Responsibility |
-|---|---|---|
-| NET-01 — TCP server | `TcpServer` | Listen on a port and accept multiple clients. |
-| NET-02 — TCP client | `TcpClient` | Connect to a server with a bounded connection timeout and report connection failures as `IOException`. |
-| NET-03 — Message framing | `FrameCodec` | Preserve message boundaries over TCP using a length-prefixed frame. |
-| NET-04 — Multiple clients | One `Connection` per accepted socket | Keep each client's socket, reader, writer, and outgoing queue independent. |
-| NET-05 — Asynchronous communication | `Connection` reader/writer threads and send queue | Queue outgoing messages and receive messages independently of writing. |
-| NET-06 — Lifecycle and disconnect handling | `Connection`, `TcpServer`, `TcpClient`, `MessageListener` | Close sockets/threads and notify application code when a connection ends. |
-
-See [`docs/NETWORKING.md`](docs/NETWORKING.md) for the full API reference and [`docs/INTEGRATION.md`](docs/INTEGRATION.md) for integration guidance for the other project modules.
-
-## 2. Requirements
-
-- Java 10 or later (the source uses `List.copyOf`).
-- No third-party libraries are required by this module or its current tests.
-- A network interface or loopback access for running the TCP tests.
-
-Check the installed Java version:
-
-```bash
-java -version
-javac -version
-```
-
-## 3. Project structure
-
-```text
-.
-├── README.md
-├── docs/
-│   ├── NETWORKING.md
-│   └── INTEGRATION.md
-└── src/
-    └── networking/
-        ├── Connection.java
-        ├── FrameCodec.java
-        ├── MessageListener.java
-        ├── NetworkComponent.java
-        ├── TcpClient.java
-        ├── TcpServer.java
-        └── tests/
-            ├── AsyncCommunicationTest.java
-            ├── CapturingListener.java
-            ├── ConnectionLifecycleTest.java
-            ├── DisconnectCapturingListener.java
-            ├── EchoListener.java
-            ├── FrameCodecTest.java
-            ├── MultipleClientsTest.java
-            ├── RecordingListener.java
-            ├── SlowTaskListener.java
-            ├── TcpClientTest.java
-            ├── TcpServerLoopbackTest.java
-            └── TestRunner.java
-```
-
-## 4. Compile and run
-
-Run these commands from the module root (the directory containing `src/`):
+**Linux or macOS**
 
 ```bash
 mkdir -p out
-javac -d out src/networking/*.java src/networking/tests/*.java
-java -cp out networking.tests.TestRunner
+find src -name '*.java' -print0 | xargs -0 javac --release 17 -d out
 ```
 
-The test runner prints `[PASS]` or `[FAIL]` for each assertion and exits with a non-zero status if a test fails. It uses a small in-repository test harness; JUnit or another test dependency is not currently required.
+**Windows PowerShell**
 
-To remove compiled files:
-
-```bash
-rm -rf out
+```powershell
+New-Item -ItemType Directory -Force -Path out | Out-Null
+$sources = Get-ChildItem -Path src -Recurse -File -Filter '*.java' | ForEach-Object { $_.FullName }
+javac --release 17 -d out $sources
 ```
 
-## 5. Quick start: server
+### Try the `bb` demo on one device
 
-```java
-import networking.Connection;
-import networking.MessageListener;
-import networking.TcpServer;
+Open two terminals. Start the Coordinator in the first, wait for the listening message, then start the Worker in the second.
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-
-public class ExampleServer {
-    public static void main(String[] args) throws Exception {
-        MessageListener listener = new MessageListener() {
-            @Override
-            public void onMessage(Connection connection, byte[] payload) {
-                String message = new String(payload, StandardCharsets.UTF_8);
-                System.out.println("Received: " + message);
-                connection.send(("ACK: " + message).getBytes(StandardCharsets.UTF_8));
-            }
-
-            @Override
-            public void onDisconnect(Connection connection, IOException cause) {
-                System.out.println("Disconnected: " + connection.remoteAddress());
-                if (cause != null) {
-                    cause.printStackTrace();
-                }
-            }
-        };
-
-        TcpServer server = new TcpServer(5000, listener);
-        server.start();
-
-        // Keep the application alive while the server is needed.
-        // Call server.stop() during application shutdown.
-    }
-}
+```sh
+java -cp out CoordinatorMain 5000 1
 ```
 
-## 6. Quick start: client
-
-```java
-import networking.Connection;
-import networking.MessageListener;
-import networking.TcpClient;
-
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-
-public class ExampleClient {
-    public static void main(String[] args) throws Exception {
-        MessageListener listener = new MessageListener() {
-            @Override
-            public void onMessage(Connection connection, byte[] payload) {
-                System.out.println("Server replied: " +
-                    new String(payload, StandardCharsets.UTF_8));
-            }
-
-            @Override
-            public void onDisconnect(Connection connection, IOException cause) {
-                System.out.println("Server connection ended");
-            }
-        };
-
-        TcpClient client = new TcpClient("127.0.0.1", 5000, listener);
-        client.start();
-        client.send("Hello server".getBytes(StandardCharsets.UTF_8));
-
-        // Call client.stop() when the client no longer needs the connection.
-    }
-}
+```sh
+java -cp out WorkerMain 127.0.0.1 5000
 ```
 
-`send()` queues bytes; it does not return a response. Replies arrive later through `MessageListener.onMessage()`.
+The Coordinator prints `status=FOUND` and `match=bb index=3`. For a single-terminal smoke test, run `java -cp out Main`.
 
-## 7. Wire format
+### Run on separate devices
 
-TCP is a byte stream and does not preserve application message boundaries. This module adds a frame around every payload:
+1. Build on each device, or build once and copy the same JAR to every device. Each device running the JAR needs Java 17 or later.
 
-```text
-+------------------------------+-----------------------------+
-| 4-byte signed length (big-endian) | payload (exactly N bytes) |
-+------------------------------+-----------------------------+
-```
+   ```sh
+   jar --create --file sha256-cluster.jar -C out .
+   ```
 
-- The length is the number of payload bytes, not the number of characters.
-- The maximum accepted payload is 16 MiB (`FrameCodec.MAX_FRAME_SIZE`).
-- A receiver reads the complete 4-byte header and then exactly the declared payload length.
-- Application code should agree on a payload encoding/protocol (for example UTF-8 JSON) with the other modules. The transport itself treats payloads as opaque bytes.
+2. Connect all devices to the same LAN or Wi-Fi. Start the Coordinator on one of them. This demo expects two Workers, one on each of two other devices.
 
-## 8. Important integration and safety notes
+   ```sh
+   java -cp sha256-cluster.jar CoordinatorMain 5000 2
+   ```
 
-- Both peers must use this framing format. A peer that sends plain, unframed TCP data is not compatible with `Connection`'s reader.
-- `onMessage()` is called on that connection's reader thread. Do not run long CPU tasks, blocking database calls, or long waits directly inside it. Dispatch work to the Coordinator/Worker's executor or task queue and return quickly.
-- `send()` is asynchronous and has no delivery acknowledgement. A successful return means the payload was queued locally, not that the remote application received or processed it.
-- The outgoing queue is currently unbounded. The application should avoid unlimited message production or add a bounded/backpressure policy before high-volume production use.
-- This module currently has no TLS, peer authentication, authorization, heartbeat, automatic reconnect, or application-level retry. Add these at the appropriate layer before exposing it to untrusted networks.
-- `NetworkComponent` is a module-local proposed lifecycle contract. Coordinate with the team before treating it as the shared project-wide interface.
+3. Run this on each Worker device. Replace `192.168.1.20` with the Coordinator's actual LAN IP. When running from compiled classes, use `-cp out`.
 
-## 9. Current status and integration boundary
+   ```sh
+   java -cp sha256-cluster.jar WorkerMain 192.168.1.20 5000
+   ```
 
-The module is self-contained and its tests use test listeners instead of depending on Coordinator, Worker, or Engine. The integration document explains a safe adapter-based approach without assuming that the other modules' final interfaces have already been agreed.
+The first Worker to register takes `[0, 2)` and checks `aa`, `ab`. The second takes `[2, 4)` and checks `ba`, `bb`. Restart the Coordinator for each new job. For the assignment's inputs and a dynamically sized cluster, use [configured search](docs/INTEGRATION.md#run-a-configured-search).
+
+The Worker prints its thread count at startup. With no override, it uses the available physical core count when detection succeeds. Append `1` to run a single-threaded comparison.
+
+### If a Worker cannot connect
+
+| Message | Check |
+| --- | --- |
+| `no route to host` | Confirm the Coordinator's current LAN IP and that the devices can reach each other on the same network. Use `127.0.0.1` only when both programs are on the same device. |
+| Connection refused or timed out | Check that the Coordinator is still running on the requested port and its firewall allows inbound TCP on that port. The `bb` demo closes after it finishes or after two minutes without a result. |
+| Coordinator cannot listen | Choose a free port and use the same port in every Worker command. |
+
+Find the Coordinator's LAN IP using `ip -br -4 address` on Linux, `ipconfig` on Windows, or Network settings on macOS.
+
+## Project guides
+
+- [Course test vectors, physical demo, and report checklist](docs/SUBMISSION.md)
+- [Coordinator and Worker flow, configured search, and protocol](docs/INTEGRATION.md)
+- [TCP transport API](docs/NETWORKING.md)

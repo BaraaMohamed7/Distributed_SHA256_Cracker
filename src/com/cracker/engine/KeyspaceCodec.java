@@ -1,6 +1,5 @@
 package com.cracker.engine;
 
-import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
@@ -69,13 +68,18 @@ public final class KeyspaceCodec {
             throw new IllegalArgumentException("passwordLength must be positive");
         }
 
-        BigInteger exactSize = BigInteger.valueOf(charsetLength).pow(passwordLength);
-        if (exactSize.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
-            throw new ArithmeticException(
-                    "Keyspace size (" + charsetLength + "^" + passwordLength + ") exceeds Long.MAX_VALUE");
+        if (charsetLength == 1) {
+            return 1;
         }
-
-        return exactSize.longValueExact();
+        long size = 1;
+        for (int position = 0; position < passwordLength; position++) {
+            if (size > Long.MAX_VALUE / charsetLength) {
+                throw new ArithmeticException(
+                        "Keyspace size (" + charsetLength + "^" + passwordLength + ") exceeds Long.MAX_VALUE");
+            }
+            size *= charsetLength;
+        }
+        return size;
     }
 
     // use in debug and unit test only
