@@ -37,11 +37,20 @@ public final class TcpClient implements NetworkComponent {
         Socket socket = new Socket();
         try {
             socket.connect(new InetSocketAddress(host, port), connectTimeoutMs);
-        } catch (IOException e) {
-            throw new IOException("Could not connect to " + host + ":" + port, e);
+            connection = new Connection(socket, listener);
+            connection.start();
+        } catch (IOException | RuntimeException failure) {
+            connection = null;
+            try {
+                socket.close();
+            } catch (IOException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            if (failure instanceof IOException) {
+                throw new IOException("Could not connect to " + host + ":" + port, failure);
+            }
+            throw failure;
         }
-        connection = new Connection(socket, listener);
-        connection.start();
     }
 
     public void send(byte[] payload) {

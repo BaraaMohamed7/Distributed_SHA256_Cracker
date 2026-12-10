@@ -37,10 +37,19 @@ public final class TcpServer implements NetworkComponent {
         if (running) {
             return;
         }
-        serverSocket = new ServerSocket();
-
-        serverSocket.setReuseAddress(true);
-        serverSocket.bind(new InetSocketAddress(bindAddress, port));
+        ServerSocket socket = new ServerSocket();
+        try {
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress(bindAddress, port));
+        } catch (IOException | RuntimeException failure) {
+            try {
+                socket.close();
+            } catch (IOException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+        serverSocket = socket;
         running = true;
         acceptThread = new Thread(this::acceptLoop, "tcp-server-accept-" + serverSocket.getLocalPort());
         acceptThread.setDaemon(true);
@@ -70,11 +79,14 @@ public final class TcpServer implements NetworkComponent {
             return;
         }
         running = false;
-        serverSocket.close();
-        for (Connection connection : connections) {
-            connection.stop();
+        try {
+            serverSocket.close();
+        } finally {
+            for (Connection connection : connections) {
+                connection.stop();
+            }
+            connections.clear();
         }
-        connections.clear();
     }
 
     public int localPort() {
