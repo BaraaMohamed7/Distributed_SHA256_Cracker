@@ -1,10 +1,10 @@
 package common;
 
+import engine.HashUtils;
+
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
-
-import engine.HashUtils;
 
 public class MessageCodec {
     private static final int PROTOCOL_VERSION = 1;
@@ -15,6 +15,16 @@ public class MessageCodec {
             + HashUtils.SHA256_BYTES + 2 * Integer.BYTES;
     private static final int RESULT_FIXED_SIZE = HEADER_SIZE + 4 * Long.BYTES + Byte.BYTES;
     private static final int MATCH_FIXED_SIZE = Long.BYTES + Integer.BYTES;
+    private static final int PROGRESS_FIXED_SIZE = HEADER_SIZE + 2 * Long.BYTES + Integer.BYTES;
+
+    public record Progress(long attemptId, long hashes, String deviceType) {
+        public Progress {
+            if (attemptId < 0 || hashes < 0 || (attemptId == 0 && hashes != 0)
+                    || deviceType == null || deviceType.isBlank() || deviceType.length() > 40) {
+                throw new IllegalArgumentException("Invalid progress report");
+            }
+        }
+    }
 
     public byte[] encodeRegister(int threads) {
         validateThreadCount(threads);
@@ -136,6 +146,28 @@ public class MessageCodec {
 
     public void decodeHeartbeat(byte[] payload) {
         readHeader(payload, MessageType.HEARTBEAT, HEADER_SIZE);
+    }
+
+    public byte[] encodeMonitor() {
+        return writeHeader(MessageType.MONITOR, HEADER_SIZE).array();
+    }
+
+    public void decodeMonitor(byte[] payload) {
+        readHeader(payload, MessageType.MONITOR, HEADER_SIZE);
+    }
+
+    public byte[] encodeProgress(Progress progress) {
+        byte[] type = encodeText(progress.deviceType());
+        return writeHeader(MessageType.PROGRESS, PROGRESS_FIXED_SIZE + type.length)
+                .putLong(progress.attemptId()).putLong(progress.hashes()).putInt(type.length).put(type).array();
+    }
+
+    public Progress decodeProgress(byte[] payload) {
+        if (payload == null || payload.length <= PROGRESS_FIXED_SIZE) {
+            throw new IllegalArgumentException("PROGRESS payload is too short");
+        }
+        ByteBuffer buffer = readHeader(ByteBuffer.wrap(payload), MessageType.PROGRESS);
+        return new Progress(buffer.getLong(), buffer.getLong(), readText(buffer, 0));
     }
 
     public MessageType messageType(byte[] payload) {

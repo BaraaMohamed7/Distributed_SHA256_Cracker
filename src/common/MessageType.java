@@ -7,7 +7,9 @@ public enum MessageType {
     ASSIGN(4),
     RESULT(5),
     ABORT(6),
-    SHUTDOWN(7);
+    SHUTDOWN(7),
+    MONITOR(8),
+    PROGRESS(9);
 
     private final int code;
 

@@ -18,6 +18,7 @@ import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongConsumer;
 
 public class WorkerMain {
     private static final int TIMEOUT_MILLIS = 5_000;
@@ -92,7 +93,8 @@ public class WorkerMain {
         try (WorkerConnection worker = new WorkerConnection(host, port, threads, TIMEOUT_MILLIS)) {
             new WorkerRegistration(worker).start();
             WorkerTaskProcessor<Assignment, SearchResult> processor = new WorkerTaskProcessor<>(
-                    assignment -> search(assignment, worker.cancellationFlag(), threads), worker);
+                    assignment -> search(assignment, worker.cancellationFlag(), threads,
+                            worker.startProgress(assignment)), worker);
             while (processor.processNext() != TaskProcessingOutcome.NO_TASK) {
                 // Stay available for a reassignment while the job is still running.
             }
@@ -104,13 +106,19 @@ public class WorkerMain {
     }
 
     static SearchResult search(Assignment assignment, AtomicBoolean cancelSearch, int threads) {
+        return search(assignment, cancelSearch, threads, null);
+    }
+
+    private static SearchResult search(Assignment assignment, AtomicBoolean cancelSearch, int threads,
+                                       LongConsumer reportHashes) {
         if (cancelSearch.get()) {
             return SearchResult.cancelled(0, 0);
         }
         KeyspaceCodec keyspace = new KeyspaceCodec(assignment.alphabet(), assignment.length());
         byte[] target = HashUtils.hexToBytes(assignment.targetHash());
         try (ParallelCracker engine = new ParallelCracker(keyspace, threads)) {
-            return engine.search(target, assignment.startInclusive(), assignment.endExclusive(), cancelSearch);
+            return engine.search(target, assignment.startInclusive(), assignment.endExclusive(), cancelSearch,
+                    reportHashes);
         }
     }
 }

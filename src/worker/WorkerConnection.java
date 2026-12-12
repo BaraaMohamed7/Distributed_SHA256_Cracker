@@ -25,6 +25,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongConsumer;
 
 public final class WorkerConnection implements RegistrationGateway, TaskTransport<Assignment, SearchResult>,
         MessageListener, AutoCloseable {
@@ -38,7 +40,12 @@ public final class WorkerConnection implements RegistrationGateway, TaskTranspor
     private final TcpClient client;
     private final byte[] registerMessage;
     private final int timeoutMillis;
+    private String deviceName;
     private volatile long assignedWorkerId;
+    private volatile boolean monitoring;
+    private volatile AttemptProgress progress;
+
+    private record AttemptProgress(long attemptId, AtomicLong hashes) {}
 
     public WorkerConnection(String host, int port, int threads, int timeoutMillis) {
         if (timeoutMillis <= 0) {
@@ -80,6 +87,15 @@ public final class WorkerConnection implements RegistrationGateway, TaskTranspor
         return cancelSearch;
     }
 
+    public LongConsumer startProgress(Assignment assignment) {
+        if (!monitoring) {
+            return null;
+        }
+        AtomicLong hashes = new AtomicLong();
+        progress = new AttemptProgress(assignment.attemptId(), hashes);
+        return hashes::addAndGet;
+    }
+
     @Override
     public Optional<Assignment> receiveTask() throws InterruptedException {
         if (stopSignal.isDone()) {
@@ -91,6 +107,7 @@ public final class WorkerConnection implements RegistrationGateway, TaskTranspor
 
     @Override
     public void reportSuccess(Assignment task, SearchResult result) {
+        progress = null;
         if (cancelSearch.get()) {
             return;
         }
@@ -106,6 +123,7 @@ public final class WorkerConnection implements RegistrationGateway, TaskTranspor
 
     @Override
     public void reportFailure(Assignment task, Exception error) {
+        progress = null;
         if (cancelSearch.get()) {
             return;
         }
@@ -119,7 +137,13 @@ public final class WorkerConnection implements RegistrationGateway, TaskTranspor
         try {
             if (!registrationReply.isDone()) {
                 registrationReply.complete(codec.decodeRegistered(payload));
-            } else if (codec.messageType(payload) == MessageType.ASSIGN) {
+                return;
+            }
+            MessageType type = codec.messageType(payload);
+            if (type == MessageType.MONITOR) {
+                codec.decodeMonitor(payload);
+                monitoring = true;
+            } else if (type == MessageType.ASSIGN) {
                 if (!assignments.offer(Optional.of(codec.decodeAssign(payload)))) {
                     throw new IllegalArgumentException("Worker already has an assignment waiting");
                 }
@@ -177,10 +201,32 @@ public final class WorkerConnection implements RegistrationGateway, TaskTranspor
     private void sendHeartbeat() {
         if (!stopSignal.isDone()) {
             try {
-                client.send(codec.encodeHeartbeat());
+                if (monitoring) {
+                    AttemptProgress active = progress;
+                    if (deviceName == null) {
+                        deviceName = localDeviceName();
+                    }
+                    client.send(codec.encodeProgress(new MessageCodec.Progress(
+                            active == null ? 0 : active.attemptId(), active == null ? 0 : active.hashes().get(),
+                            deviceName)));
+                } else {
+                    client.send(codec.encodeHeartbeat());
+                }
             } catch (IllegalStateException failure) {
                 failPendingMessages(failure);
             }
         }
+    }
+
+    private static String localDeviceName() {
+        String name = System.getenv("COMPUTERNAME");
+        if (name == null || name.isBlank()) {
+            name = System.getenv("HOSTNAME");
+        }
+        if (name == null || name.isBlank()) {
+            name = System.getProperty("os.name", "Unknown") + " " + System.getProperty("os.arch", "");
+        }
+        String printable = name.replaceAll("[^\\x20-\\x7E]", "?").strip();
+        return printable.isEmpty() ? "Unknown" : printable.substring(0, Math.min(printable.length(), 40));
     }
 }

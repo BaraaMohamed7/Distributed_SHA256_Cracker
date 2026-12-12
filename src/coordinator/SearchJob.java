@@ -27,6 +27,10 @@ public final class SearchJob {
         return nextStart < keyspaceSize;
     }
 
+    long keyspaceSize() {
+        return keyspaceSize;
+    }
+
     Assignment nextChunk(long attemptId) {
         long end = nextStart + Math.min(chunkSize, keyspaceSize - nextStart);
         Assignment assignment = new Assignment(attemptId, nextStart, end, targetHash, alphabet, length);

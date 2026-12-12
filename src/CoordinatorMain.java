@@ -2,7 +2,9 @@ import common.Assignment;
 import common.AssignmentResult;
 import common.ComputationStatus;
 import coordinator.CoordinatorListener;
+import coordinator.Dashboard;
 import coordinator.SearchJob;
+import coordinator.WebDashboard;
 import engine.KeyspaceCodec;
 import engine.Sha256Hasher;
 import networking.TcpServer;
@@ -11,6 +13,7 @@ import java.io.IOException;
 import java.net.BindException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 
@@ -18,7 +21,7 @@ public class CoordinatorMain {
     private static final int RESULT_TIMEOUT_MILLIS = 120_000;
     private static final int DISCONNECT_TIMEOUT_MILLIS = 5_000;
     private static final String USAGE = "Usage: CoordinatorMain <port> [workers: 1 or 2]\n"
-            + "   or: CoordinatorMain <port> <sha256> <alphabet> <length> <chunk-size>";
+            + "   or: CoordinatorMain <port> <sha256> <alphabet> <length> <chunk-size> [--dashboard|--web-dashboard]";
 
     public static void main(String[] args) {
         try {
@@ -45,7 +48,10 @@ public class CoordinatorMain {
     }
 
     private static void run(String[] args) throws IOException, ExecutionException, TimeoutException, InterruptedException {
-        boolean customJob = args.length == 5;
+        boolean terminal = args.length == 6 && "--dashboard".equals(args[5]);
+        boolean web = args.length == 6 && "--web-dashboard".equals(args[5]);
+        boolean monitoring = terminal || web;
+        boolean customJob = args.length == 5 || monitoring;
         if (!customJob && args.length != 1 && args.length != 2) {
             throw new IllegalArgumentException("Expected a port and either a demo worker count or all four search settings");
         }
@@ -53,29 +59,45 @@ public class CoordinatorMain {
         CoordinatorListener coordinator;
         if (customJob) {
             SearchJob job = new SearchJob(args[1], args[2], Integer.parseInt(args[3]), Long.parseLong(args[4]));
-            coordinator = new CoordinatorListener(job);
+            coordinator = new CoordinatorListener(job, monitoring);
         } else {
             int workers = args.length == 2 ? Integer.parseInt(args[1]) : 2;
             coordinator = new CoordinatorListener(demoAssignments(workers));
         }
         TcpServer server = new TcpServer(port, coordinator);
-        try {
-            server.start();
-            System.out.printf("Coordinator listening on TCP port %d%n", server.localPort());
-            List<AssignmentResult> results = customJob ? coordinator.awaitResults()
-                    : coordinator.awaitResults(RESULT_TIMEOUT_MILLIS);
-            if (customJob && results.isEmpty()) {
-                System.out.println("status=NOT_FOUND");
+        try (coordinator; WebDashboard page = web ? new WebDashboard(coordinator) : null) {
+            try {
+                server.start();
+                System.out.printf("Coordinator listening on TCP port %d%n", server.localPort());
+                if (page != null) {
+                    System.out.println("Web dashboard: " + page.url());
+                }
+                try (Dashboard dashboard = terminal ? new Dashboard(coordinator) : null) {
+                    waitForJob(coordinator, customJob);
+                }
+            } finally {
+                server.stop();
             }
-            for (AssignmentResult result : results) {
-                printResult(result);
+            if (page != null) {
+                page.finish();
+                System.out.println("Search finished. Press Ctrl+C to close the web dashboard.");
+                new CountDownLatch(1).await();
             }
-            if (!coordinator.awaitWorkersDisconnect(DISCONNECT_TIMEOUT_MILLIS)) {
-                throw new IOException("Workers did not close their connections before the stop deadline");
-            }
-        } finally {
-            coordinator.close();
-            server.stop();
+        }
+    }
+
+    private static void waitForJob(CoordinatorListener coordinator, boolean customJob)
+            throws InterruptedException, ExecutionException, TimeoutException, IOException {
+        List<AssignmentResult> results = customJob ? coordinator.awaitResults()
+                : coordinator.awaitResults(RESULT_TIMEOUT_MILLIS);
+        if (customJob && results.isEmpty()) {
+            System.out.println("status=NOT_FOUND");
+        }
+        for (AssignmentResult result : results) {
+            printResult(result);
+        }
+        if (!coordinator.awaitWorkersDisconnect(DISCONNECT_TIMEOUT_MILLIS)) {
+            throw new IOException("Workers did not close their connections before the stop deadline");
         }
     }
 

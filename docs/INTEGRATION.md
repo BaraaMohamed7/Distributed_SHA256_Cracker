@@ -60,5 +60,11 @@ The TCP frame starts with a four-byte payload length. The payload starts with a 
 | `5 RESULT` | Worker → Coordinator | `long chunkId`, `long attemptId`, one-byte outcome, `long hashesComputed`, `long elapsedNanos`. For `FOUND`, add `long matchIndex` and a match string. |
 | `6 ABORT` | Coordinator → Worker | None |
 | `7 SHUTDOWN` | Coordinator → Worker | None |
+| `8 MONITOR` | Coordinator → Worker | None. Requests periodic progress reports for the optional dashboard. |
+| `9 PROGRESS` | Worker → Coordinator | `long attemptId`, `long hashes`, hostname or device type string. Use `0, 0` while idle. |
 
 The chunk ID is the assignment's starting index. The outcome values are `1 FOUND`, `2 NOT_FOUND`, `3 CANCELED`, and `4 FAILED`. An active chunk reporting `NOT_FOUND` must account for its entire range. In a configured job, a live Worker's `CANCELED` or `FAILED` result ends the job with an error. The Coordinator requeues unfinished work on disconnect or timeout.
+
+Both dashboard modes queue `MONITOR` after `REGISTERED` and before the first `ASSIGN`. A monitored Worker sends `PROGRESS` at the heartbeat interval. Its slices publish hash counts in batches of 4,096, and `RESULT` supplies the exact count for a completed attempt. A stale progress report refreshes connection health while its hash count is ignored. The original `HEARTBEAT` and result format apply when running without either dashboard flag.
+
+The web view polls the Coordinator's read-only HTTP endpoint on loopback. It uses the same once-per-second snapshot as the terminal view. Workers continue to use their normal TCP port.

@@ -18,6 +18,7 @@ public class MessageCodecTest {
         checkResult(codec);
         checkStopSignals(codec);
         checkHeartbeat(codec);
+        checkProgress(codec);
         System.out.println("All message codec checks passed.");
     }
 
@@ -40,6 +41,21 @@ public class MessageCodecTest {
         rejects("trailing byte", () -> codec.decodeRegister(Arrays.copyOf(expected, 7)));
         rejects("zero threads", () -> codec.decodeRegister(new byte[]{1, 1, 0, 0, 0, 0}));
         rejects("negative threads", () -> codec.encodeRegister(-1));
+    }
+
+    private static void checkProgress(MessageCodec codec) throws IOException {
+        codec.decodeMonitor(new byte[]{1, 8});
+        if (!Arrays.equals(codec.encodeMonitor(), new byte[]{1, 8})) {
+            throw new AssertionError("MONITOR does not match the documented wire format");
+        }
+        var progress = new MessageCodec.Progress(7, 4_096, "lab");
+        var bytes = HexFormat.of().parseHex("010900000000000000070000000000001000000000036c6162");
+        if (!Arrays.equals(codec.encodeProgress(progress), bytes)
+                || !codec.decodeProgress(roundTripFrame(bytes)).equals(progress)) {
+            throw new AssertionError("PROGRESS does not match the documented wire format");
+        }
+        rejects("trailing progress byte", () -> codec.decodeProgress(Arrays.copyOf(bytes, bytes.length + 1)));
+        rejects("hashes on idle progress", () -> new MessageCodec.Progress(0, 1, "lab"));
     }
 
     private static void checkRegistered(MessageCodec codec) throws IOException {
