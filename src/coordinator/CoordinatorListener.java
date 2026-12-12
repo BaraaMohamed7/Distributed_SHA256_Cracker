@@ -12,6 +12,7 @@ import networking.Connection;
 import networking.MessageListener;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -36,6 +37,7 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
     private final Map<Connection, Worker> workers = new LinkedHashMap<>();
     private final ArrayDeque<Assignment> pendingAssignments;
     private final SearchJob searchJob;
+    private final boolean monitoring;
     private final int assignmentCount;
     private final long chunkLeaseNanos;
     private final List<AssignmentResult> results = new ArrayList<>();
@@ -48,6 +50,7 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
     });
     private long nextWorkerId = 1;
     private long lastAttemptId;
+    private long searchedHashes;
     private volatile Long abortSentAtNanos;
     private long workersStoppedAtNanos;
 
@@ -60,20 +63,26 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
     }
 
     public CoordinatorListener(List<Assignment> assignments, Duration chunkLease) {
-        this(assignments, null, chunkLease);
+        this(assignments, null, chunkLease, false);
     }
 
     public CoordinatorListener(SearchJob searchJob) {
-        this(List.of(), Objects.requireNonNull(searchJob), DEFAULT_CHUNK_LEASE);
+        this(searchJob, false);
     }
 
-    private CoordinatorListener(List<Assignment> assignments, SearchJob searchJob, Duration chunkLease) {
+    public CoordinatorListener(SearchJob searchJob, boolean monitoring) {
+        this(List.of(), Objects.requireNonNull(searchJob), DEFAULT_CHUNK_LEASE, monitoring);
+    }
+
+    private CoordinatorListener(List<Assignment> assignments, SearchJob searchJob, Duration chunkLease,
+                                boolean monitoring) {
         this.chunkLeaseNanos = chunkLease.toNanos();
         if (chunkLeaseNanos <= 0) {
             throw new IllegalArgumentException("Chunk lease must be positive");
         }
         this.pendingAssignments = new ArrayDeque<>(assignments);
         this.searchJob = searchJob;
+        this.monitoring = monitoring;
         this.assignmentCount = pendingAssignments.size();
         this.lastAttemptId = assignments.stream().mapToLong(Assignment::attemptId).max().orElse(0);
         if (searchJob != null || assignmentCount > 0) {
@@ -92,11 +101,16 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
                 if (chunkLeaseExpired(worker, now)) {
                     dropWorker(connection, "chunk lease expired");
                     assignPendingWork();
-                } else if (codec.messageType(payload) == MessageType.HEARTBEAT) {
-                    codec.decodeHeartbeat(payload);
-                    worker.lastHeartbeatNanos = now;
                 } else {
-                    acceptResult(worker, codec.decodeResult(payload));
+                    MessageType type = codec.messageType(payload);
+                    if (type == MessageType.HEARTBEAT) {
+                        codec.decodeHeartbeat(payload);
+                        worker.lastHeartbeatNanos = now;
+                    } else if (monitoring && type == MessageType.PROGRESS) {
+                        recordProgress(worker, codec.decodeProgress(payload), now);
+                    } else {
+                        acceptResult(worker, codec.decodeResult(payload));
+                    }
                 }
             }
         } catch (IllegalArgumentException | IllegalStateException failure) {
@@ -106,12 +120,15 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
     }
 
     private void register(Connection connection, byte[] payload) {
-        codec.decodeRegister(payload);
+        int threads = codec.decodeRegister(payload);
         if (completed.isDone() || (assignmentCount > 0 && workers.size() >= assignmentCount)) {
             throw new IllegalStateException("No worker slot is available");
         }
-        Worker worker = new Worker(nextWorkerId++);
+        Worker worker = new Worker(nextWorkerId++, threads);
         connection.send(codec.encodeRegistered(worker.id));
+        if (monitoring) {
+            connection.send(codec.encodeMonitor());
+        }
         workers.put(connection, worker);
         assignNext(connection, worker);
         assignPendingWork();
@@ -127,6 +144,7 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
             assignment = searchJob.nextChunk(lastAttemptId);
         }
         worker.assignment = assignment;
+        worker.activeHashes = 0;
         try {
             connection.send(codec.encodeAssign(assignment));
             worker.assignmentStartedNanos = System.nanoTime();
@@ -166,6 +184,11 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
         if (reply.status() == ComputationStatus.NOT_FOUND
                 && reply.hashesComputed() != assignment.endExclusive() - assignment.startInclusive()) {
             throw new IllegalArgumentException("NOT_FOUND must cover the entire assigned range");
+        }
+        if (monitoring && (found || reply.status() == ComputationStatus.NOT_FOUND)) {
+            long hashes = Math.min(reply.hashesComputed(), assignment.endExclusive() - assignment.startInclusive());
+            worker.finishedHashes += hashes;
+            searchedHashes += hashes;
         }
         worker.assignment = null;
         if (searchJob == null || found) {
@@ -305,6 +328,44 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
         return workers.size();
     }
 
+    private void recordProgress(Worker worker, MessageCodec.Progress progress, long now) {
+        worker.lastHeartbeatNanos = now;
+        worker.deviceType = progress.deviceType();
+        Assignment active = worker.assignment;
+        if (active != null && active.attemptId() == progress.attemptId()
+                && progress.hashes() <= active.endExclusive() - active.startInclusive()) {
+            worker.activeHashes = Math.max(worker.activeHashes, progress.hashes());
+        }
+    }
+
+    synchronized Dashboard.Snapshot dashboardSnapshot() {
+        long now = System.nanoTime();
+        long searched = searchedHashes;
+        List<Dashboard.WorkerStatus> statuses = new ArrayList<>();
+        for (var entry : workers.entrySet()) {
+            Worker worker = entry.getValue();
+            Assignment active = worker.assignment;
+            long activeHashes = active == null ? 0 : worker.activeHashes;
+            int activeCores = active == null ? 0 : (int) Math.min(worker.threads,
+                    active.endExclusive() - active.startInclusive());
+            String state = completed.isDone() ? "stopping" : active == null ? "idle" : "searching";
+            var address = entry.getKey().remoteAddress();
+            String ip = address instanceof InetSocketAddress socket ? socket.getAddress().getHostAddress() : "-";
+            statuses.add(new Dashboard.WorkerStatus(worker.id, ip, worker.deviceType, activeCores, worker.threads,
+                    state, now - worker.lastHeartbeatNanos, worker.finishedHashes + activeHashes));
+            searched += activeHashes;
+        }
+        String status;
+        if (completed.isCompletedExceptionally()) {
+            status = "failed";
+        } else if (completed.isDone()) {
+            status = results.isEmpty() ? "exhausted" : "found";
+        } else {
+            status = workers.isEmpty() ? "waiting" : "running";
+        }
+        return new Dashboard.Snapshot(now, searched, searchJob.keyspaceSize(), status, List.copyOf(statuses));
+    }
+
     @Override
     public void close() {
         timeoutMonitor.shutdownNow();
@@ -312,12 +373,17 @@ public final class CoordinatorListener implements MessageListener, AutoCloseable
 
     private static class Worker {
         private final long id;
+        private final int threads;
+        private String deviceType = "waiting for heartbeat";
+        private long finishedHashes;
+        private long activeHashes;
         private long lastHeartbeatNanos = System.nanoTime();
         private long assignmentStartedNanos;
         private Assignment assignment;
 
-        private Worker(long id) {
+        private Worker(long id, int threads) {
             this.id = id;
+            this.threads = threads;
         }
     }
 }

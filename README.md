@@ -69,6 +69,16 @@ The Worker prints its thread count at startup. With no override, it uses the ava
 
 Find the Coordinator's LAN IP using `ip -br -4 address` on Linux, `ipconfig` on Windows, or Network settings on macOS.
 
+### Run the live dashboard
+
+Start a configured search with `--web-dashboard` on the Coordinator. Open the local URL it prints, then start the Workers as usual using the same build.
+
+```sh
+java -cp out CoordinatorMain 5000 0000000000000000000000000000000000000000000000000000000000000000 abcdefghijklmnopqrstuvwxyz0123456789 5 1000000 --web-dashboard
+```
+
+The browser shows keyspace progress, a throughput chart, and live rows for connected Workers. The final result stays available until you press `Ctrl+C` in the Coordinator terminal. Use `--dashboard` for the terminal view. [Dashboard details and demo](docs/SUBMISSION.md#dashboard-bonus)
+
 ## Project guides
 
 - [Course test vectors, physical demo, and report checklist](docs/SUBMISSION.md)

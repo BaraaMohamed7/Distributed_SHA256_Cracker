@@ -10,6 +10,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean; // [ENG-05]
+import java.util.function.LongConsumer;
 
 public final class ParallelCracker implements AutoCloseable {
 
@@ -52,6 +53,11 @@ public final class ParallelCracker implements AutoCloseable {
             long endExclusive,
             AtomicBoolean externalCancel
     ) {
+        return search(targetHash, startInclusive, endExclusive, externalCancel, null);
+    }
+
+    public SearchResult search(byte[] targetHash, long startInclusive, long endExclusive,
+                               AtomicBoolean externalCancel, LongConsumer reportHashes) {
         Objects.requireNonNull(targetHash, "targetHash must not be null");
         Objects.requireNonNull(externalCancel, "externalCancel must not be null"); // [ENG-05]
         if (targetHash.length != HashUtils.SHA256_BYTES) {
@@ -92,7 +98,7 @@ public final class ParallelCracker implements AutoCloseable {
             currentStart = subEnd;
 
             // [ENG-05] Pass both cancellation flags to each worker
-            tasks.add(() -> runSlice(targetHash, subStart, subEnd, localStop, externalCancel));
+            tasks.add(() -> runSlice(targetHash, subStart, subEnd, localStop, externalCancel, reportHashes));
         }
 
         try {
@@ -142,7 +148,8 @@ public final class ParallelCracker implements AutoCloseable {
         long subStart,
         long subEnd,
         AtomicBoolean localStop,
-        AtomicBoolean externalCancel
+        AtomicBoolean externalCancel,
+        LongConsumer reportHashes
 ) {
     Sha256Hasher hasher = new Sha256Hasher();
     int[] digits = new int[codec.getPasswordLength()];
@@ -152,8 +159,13 @@ public final class ParallelCracker implements AutoCloseable {
     codec.initState(subStart, digits, candidateBuffer); 
 
     for (long idx = subStart; idx < subEnd; idx++) {
-        if ((localHashes & CANCEL_CHECK_MASK) == 0L && (localStop.get() || externalCancel.get())) {
-            return new WorkerOutcome(false, true, null, -1L, localHashes);
+        if ((localHashes & CANCEL_CHECK_MASK) == 0L) {
+            if (reportHashes != null && localHashes > 0) {
+                reportHashes.accept(CANCEL_CHECK_MASK + 1);
+            }
+            if (localStop.get() || externalCancel.get()) {
+                return new WorkerOutcome(false, true, null, -1L, localHashes);
+            }
         }
 
         localHashes++;

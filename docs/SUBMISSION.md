@@ -13,7 +13,8 @@ This guide follows Sections 2–9 of the course brief, `DS-Final-Project.md`, tr
 | §3–4 · Workers exit within one second of a match | Implemented and checked over loopback | `AbortWorkersTest` exercises cancellation during a search. Confirm actual Worker process exit times on the team LAN. |
 | §7 · Course inputs | Four published cases passed over loopback | The instructor's length-6 stress target is provided during evaluation. |
 | §9 · Two-page performance and architecture report | Pending team data | Record hardware, speedup charts, chunk-size tradeoffs, recovery, and cancellation. |
-| §6 · Optional bonus features | Open | The live monitoring dashboard (+8%) and mobile Worker integration (+7%) are optional. |
+| §6 · Live monitoring dashboard (+8%) | Implemented, team demo pending | Run the Coordinator with `--web-dashboard` and start Workers from the same build. |
+| §6 · Mobile Worker integration (+7%) | Optional, pending | Requires a separate mobile Worker demonstration. |
 
 The local checks used Java 21 on Linux and a build targeting Java 17. Windows and macOS have build instructions and core-detection paths. Include those systems in the team check if the team will use them.
 
@@ -44,6 +45,14 @@ Replace `SHA256_HEX` with a hash from the table. Run the first command on the Co
 4. Run the medium or stress case with at least two Workers computing when the match arrives. Check for `ABORT sent to` and `stopped after ABORT` on the affected Workers. Measure from the match to the last affected Worker process exiting. Record the Coordinator's `Workers disconnected ... ms after ABORT` line as a separate TCP timing measurement. If the run finishes before a second Worker receives work, use a longer run.
 
 Run the loopback checks before the team demo if you need to isolate protocol behavior from LAN connectivity. [Local recovery and cancellation tests](INTEGRATION.md#registration-retry-and-stop)
+
+## Dashboard bonus
+
+Append `--web-dashboard` to the configured Coordinator command and open the printed `http://127.0.0.1:.../` address on that device. Use the same Java build on every Worker and keep the normal Worker command. The dashboard samples every second. The Workers exit when the job finishes. The final web view stays available until you press `Ctrl+C` on the Coordinator. Use `--dashboard` for the terminal view.
+
+- Check each row for the IP, hostname or OS and CPU architecture, active search threads over the configured count, heartbeat age and health, and hashes per second. The total is the sum of the rates of connected Workers.
+- The progress bar includes validated results and sampled work on live assignments. If a Worker drops, its unconfirmed progress is removed while the range is retried. A match can finish the job below 100%. Exhaustion should finish at 100%.
+- Use the exhaustion vector for a short demonstration. For a longer run, use the instructor's stress case. Show two Workers contributing at once, then disconnect one while it has a chunk. Observe the row disappearing, the same range being reissued, and progress continuing.
 
 ## Measurements for the two-page report
 
