@@ -60,7 +60,7 @@ Append `--web-dashboard` to the configured Coordinator command and open the prin
 - Measure one search thread against all physical cores on a single device. The built-in benchmark prints median times and writes a CSV. Its output directory must exist.
 
   ```sh
-  java -cp sha256-cluster.jar com.cracker.engine.BenchMark.EngineBenchmark local-benchmark.csv
+  java -cp sha256-cluster.jar engine.BenchMark.EngineBenchmark local-benchmark.csv
   ```
 
 - Use the same configured search inputs and chunk size to compare 1 laptop against 2, 3, and all `N` available physical devices. The exhaustion case gives every run the same 60,466,176 candidates. For the 1-laptop baseline, run both roles on that laptop. List which devices ran the Coordinator and the Workers for each configuration. Use the same timing interval, such as first assignment to `status=NOT_FOUND`, across repeated runs. Chart the speedup as one-device median time divided by each configuration's median time.

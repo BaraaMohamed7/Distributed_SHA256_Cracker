@@ -81,6 +81,7 @@ The browser shows keyspace progress, a throughput chart, and live rows for conne
 
 ## Project guides
 
+- [Black-box acceptance tests and physical-device test plan](tests/blackbox/README.md)
 - [Course test vectors, physical demo, and report checklist](docs/SUBMISSION.md)
 - [Coordinator and Worker flow, configured search, and protocol](docs/INTEGRATION.md)
 - [TCP transport API](docs/NETWORKING.md)
