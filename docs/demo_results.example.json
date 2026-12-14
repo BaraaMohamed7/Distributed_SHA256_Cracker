@@ -1,0 +1,28 @@
+{
+  "team": "Team name",
+  "environment": "Physical LAN or Wi-Fi and tested revision",
+  "candidates": 60466176,
+  "scaling_chunk_size": 1000000,
+  "hardware": [
+    {"id": "C", "role": "Coordinator / local baseline", "log": null, "link": ""},
+    {"id": "W1", "role": "Worker", "log": null, "link": ""},
+    {"id": "W2", "role": "Worker", "log": null, "link": ""},
+    {"id": "W3", "role": "Worker", "log": null, "link": ""}
+  ],
+  "local": {"device": "C", "all_threads": null, "one_thread_logs": [], "all_core_logs": []},
+  "scaling": [
+    {"devices": ["C"], "logs": []},
+    {"devices": ["C", "W1"], "logs": []},
+    {"devices": ["C", "W1", "W2"], "logs": []},
+    {"devices": ["C", "W1", "W2", "W3"], "logs": []}
+  ],
+  "chunk_workers": 3,
+  "chunks": [
+    {"size": 100000, "logs": [], "tail_ms": null},
+    {"size": 1000000, "logs": [], "tail_ms": null},
+    {"size": 4000000, "logs": [], "tail_ms": null}
+  ],
+  "chunk_observation": "",
+  "fault": {"log": null, "method": "", "fault_to_requeue_ms": null},
+  "cancellation": {"coordinator_log": null, "worker_logs": [], "timing_origin": null, "latest_process_exit_ms": null}
+}
