@@ -1,5 +1,24 @@
 # Physical team demo
 
+## Record Worker logs with Java
+
+Use the [standard Java build](../README.md#build-and-run). On a Worker device, replace `COORDINATOR_IP` with the address printed or supplied by your Coordinator. Use the same port as the Coordinator's TCP listener.
+
+```sh
+java -cp out ReportWorker W1 COORDINATOR_IP 5000 bin/demo-logs/team/scale-2-devices-r1-W1.log
+```
+
+`ReportWorker` launches the normal Worker in a separate JVM and writes host hardware, Worker output, and the process exit code to the requested log. It prints the Worker PID so you can identify the process during a fault test. Use a new filename for each run. Append `1` to limit the Worker to one search thread. Copy the saved logs to the Coordinator for report generation.
+
+For an assisted session, the Coordinator operator can package the compiled classes with a local `report-session.properties` resource at the JAR root. It contains `host`, `port` (the session control port), `worker_port` (the Coordinator TCP port), and the session `token`. Use `ReportWorker` as the JAR's main class. Keep session settings in the local build output.
+
+```sh
+jar --create --file bin/report-worker.jar --main-class ReportWorker -C out . -C bin/session-config report-session.properties
+java -jar bin/report-worker.jar W1
+```
+
+In assisted mode, the launcher reads the Coordinator's session instructions and uploads each completed log. Worker devices need only Java 17+. The Coordinator can use the PDF generator in Section 7 to render the report.
+
 ## Run directly from the repository
 
 Use the same checkout on each device. The launcher uses Python 3.9+ and JDK 17+. On Windows substitute `py -3` for `python3`. No shared JAR is needed. Each device builds its own copy into `bin/demo-logs/team/`.
